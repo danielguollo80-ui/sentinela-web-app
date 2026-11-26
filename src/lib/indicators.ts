@@ -179,3 +179,51 @@ export function detectDivergence(prices: number[], rsiValues: number[]) {
   
   return "NEUTRO";
 }
+
+/**
+ * Suportes e resistências por topos/fundos (swing) das últimas `lookback` velas FECHADAS,
+ * agrupando níveis a menos de `clusterPct` (%) entre si. Sempre relativos ao preço ATUAL:
+ * suportes abaixo (do mais próximo ao mais distante) e resistências acima (idem).
+ * Se faltar nível de um lado, usa a mínima/máxima do período.
+ */
+export function calculateSwingLevels(
+  highs: number[], lows: number[], price: number,
+  lookback: number = 180, window: number = 3, maxLevels: number = 3, clusterPct: number = 0.5,
+): { supports: number[]; resistances: number[] } {
+  const n = Math.min(highs.length, lows.length);
+  if (n < window * 2 + 2 || !(price > 0)) return { supports: [], resistances: [] };
+  // descarta a vela em andamento (última)
+  const start = Math.max(0, n - 1 - lookback);
+  const H = highs.slice(start, n - 1);
+  const L = lows.slice(start, n - 1);
+  const swingHighs: number[] = [];
+  const swingLows: number[] = [];
+  for (let i = window; i < H.length - window; i++) {
+    let isHigh = true, isLow = true;
+    for (let j = i - window; j <= i + window; j++) {
+      if (j === i) continue;
+      if (H[j] > H[i]) isHigh = false;
+      if (L[j] < L[i]) isLow = false;
+    }
+    if (isHigh) swingHighs.push(H[i]);
+    if (isLow) swingLows.push(L[i]);
+  }
+  const cluster = (vals: number[]) => {
+    const s = [...vals].sort((a, b) => a - b);
+    const out: number[][] = [];
+    for (const v of s) {
+      const g = out[out.length - 1];
+      if (g && Math.abs(v / (g.reduce((a, b) => a + b, 0) / g.length) - 1) * 100 <= clusterPct) g.push(v);
+      else out.push([v]);
+    }
+    return out.map(g => g.reduce((a, b) => a + b, 0) / g.length);
+  };
+  let supports = cluster(swingLows).filter(v => v < price).sort((a, b) => b - a).slice(0, maxLevels);
+  let resistances = cluster(swingHighs).filter(v => v > price).sort((a, b) => a - b).slice(0, maxLevels);
+  const periodLow = Math.min(...L), periodHigh = Math.max(...H);
+  if (supports.length < maxLevels && periodLow < price && !supports.some(s => Math.abs(s / periodLow - 1) * 100 <= clusterPct))
+    supports = [...supports, periodLow].sort((a, b) => b - a).slice(0, maxLevels);
+  if (resistances.length < maxLevels && periodHigh > price && !resistances.some(r => Math.abs(r / periodHigh - 1) * 100 <= clusterPct))
+    resistances = [...resistances, periodHigh].sort((a, b) => a - b).slice(0, maxLevels);
+  return { supports, resistances };
+}

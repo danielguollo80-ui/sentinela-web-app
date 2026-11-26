@@ -347,15 +347,26 @@ export async function GET(request: NextRequest) {
     }
 
     if (botType === 'crypto') {
+      // Carrega o Radar Macro Sentinela oficial em tempo real
+      let macroRadar: Record<string, unknown> | null = null;
+      try {
+        const macroFile = path.join(scratchRoot, 'bots', 'Bot-Bitcoin', 'registros', 'radar_macro_estado.json');
+        if (fs.existsSync(macroFile)) {
+          macroRadar = JSON.parse(fs.readFileSync(macroFile, 'utf8'));
+        }
+      } catch (_e) {}
+
       // Suporta ambos os formatos: "BTC", "BTC/USDT", "BTC/USDT:USDT" (Binance Futures)
       const resolveSymbol = (sym: string | null): string => {
         if (!sym) return Object.keys(fullData)[0] || "BTC/USDT";
+        // A entrada "X/USDT:USDT" parou de ser atualizada pelo bot (ficou semanas velha) — prefere "X/USDT"
+        if (sym.includes(':') && fullData[sym.split(':')[0]]) return sym.split(':')[0];
         if (fullData[sym]) return sym;
         const withUsdt = sym.includes('/') ? sym : `${sym}/USDT`;
         if (fullData[withUsdt]) return withUsdt;
         // Formato Binance Futures: "AVAX/USDT:USDT"
         const withColon = withUsdt.includes(':') ? withUsdt : `${withUsdt}:USDT`;
-        if (fullData[withColon]) return withColon;
+        if (fullData[withColon] && !fullData[withColon.split(':')[0]]) return withColon;
         const short = sym.split('/')[0].toUpperCase();
         if (fullData[short]) return short;
         // Se não achou no cache, retorna o próprio símbolo para tentar o Live Fallback
@@ -517,8 +528,8 @@ export async function GET(request: NextRequest) {
               bb_position: bb.position, bb_upper: bb.upper, bb_lower: bb.lower,
               ema_position: emaPos, ema21, ema50, ema200,
               adx: adxData.adx, atr: atr, poc_pivot: poc,
-              plus_di: (adxData.plusDI + adxData.minusDI) === 0 ? 0 : (adxData.plusDI / (adxData.plusDI + adxData.minusDI)) * 100,
-              minus_di: (adxData.plusDI + adxData.minusDI) === 0 ? 0 : (adxData.minusDI / (adxData.plusDI + adxData.minusDI)) * 100
+              plus_di: Math.round(adxData.plusDI * 10) / 10,
+              minus_di: Math.round(adxData.minusDI * 10) / 10
             },
             indicators_4h: {
               rsi: rsi,
@@ -681,9 +692,12 @@ export async function GET(request: NextRequest) {
             if (rt.indicators_15m == null && symbolData.indicators_15m != null) rt.indicators_15m = symbolData.indicators_15m;
           }
 
+          if (macroRadar) (realTimeData as Record<string, unknown>).macro_radar = macroRadar;
+
           return NextResponse.json({
             analysis: realTimeData,
             match: realTimeData,
+            macro_radar: macroRadar,
             history: realTimeData.history,
             allSymbols: Object.keys(fullData),
             allMatches: Object.keys(fullData).map(s => s.includes('/') ? s : `${s}/USDT`)
@@ -759,6 +773,25 @@ export async function GET(request: NextRequest) {
         }
       } catch(_e) { console.warn('Live price fetch failed:', _e); }
 
+      // Suportes/resistências recalculados a partir das velas 4H ao vivo e do preço atual.
+      // Os do cache do bot chegaram a ficar semanas desatualizados (ex.: resistência 84k com BTC a 60k).
+      try {
+        const _px = Number(symbolData.price) || 0;
+        const _hist = history as Array<{ high: number; low: number }>;
+        if (_px > 0 && _hist.length >= 30) {
+          const { calculateSwingLevels } = await import('@/lib/indicators');
+          const _lv = calculateSwingLevels(_hist.map(c => c.high), _hist.map(c => c.low), _px, 180, 3, 3, 0.5);
+          symbolData.supports = _lv.supports;
+          symbolData.resistances = _lv.resistances;
+          symbolData.s_1h = _lv.supports[0] ?? null;
+          symbolData.r_1h = _lv.resistances[0] ?? null;
+          symbolData.s_4h = _lv.supports[1] ?? _lv.supports[0] ?? null;
+          symbolData.r_4h = _lv.resistances[1] ?? _lv.resistances[0] ?? null;
+          symbolData.dist_support_pct = _lv.supports[0] ? Math.round((_px / _lv.supports[0] - 1) * 10000) / 100 : null;
+          symbolData.dist_resistance_pct = _lv.resistances[0] ? Math.round((_lv.resistances[0] / _px - 1) * 10000) / 100 : null;
+        }
+      } catch (_e) { /* mantém os níveis do cache se algo falhar */ }
+
       // Fetch 5M ao vivo — o bot não exporta indicators_5m para o Redis, por isso fica vazio na aba SCALP
       // Fonte primária: Bybit via bytick (api.binance.com E fapi.binance.com são geo-bloqueados nos IPs US do Vercel)
       if (!symbolData.indicators_5m) {
@@ -811,15 +844,15 @@ export async function GET(request: NextRequest) {
               const ema5=(data:number[],p:number)=>{const k=2/(p+1);let e=data[0];for(let i=1;i<data.length;i++)e=data[i]*k+e*(1-k);return e;};
               const m5=closes.map((_,i,a)=>ema5(a.slice(0,i+1),12)-ema5(a.slice(0,i+1),26)); const mv5=m5[m5.length-1]; const sv5=ema5(m5.slice(-50),9);
               const macd_cross5=mv5>sv5?'ALTA (BULLISH)':'BAIXA (BEARISH)';
-              let pdm=0,mdm=0,tr14=0; for(let i=Math.max(1,highs.length-14);i<highs.length;i++){const up=highs[i]-highs[i-1],dn=lows[i-1]-lows[i]; pdm+=up>dn&&up>0?up:0;mdm+=dn>up&&dn>0?dn:0;tr14+=Math.max(highs[i]-lows[i],Math.abs(highs[i]-closes[i-1]),Math.abs(lows[i]-closes[i-1]));}
-              const plus_di5=tr14>0?Math.round(pdm/tr14*1000)/10:0; const minus_di5=tr14>0?Math.round(mdm/tr14*1000)/10:0;
-              const adx5=Math.round(Math.abs(plus_di5-minus_di5)/Math.max(plus_di5+minus_di5,0.01)*1000)/10;
+              const { calculateADX: _w5 } = await import('@/lib/indicators'); const _a5 = _w5(highs, lows, closes, 14);
+              const plus_di5=Math.round(_a5.plusDI*10)/10; const minus_di5=Math.round(_a5.minusDI*10)/10;
+              const adx5=Math.round(_a5.adx*10)/10;
               const sl5=closes.slice(-20); const mean5=sl5.reduce((a,b)=>a+b,0)/sl5.length; const sd5=Math.sqrt(sl5.reduce((a,b)=>a+Math.pow(b-mean5,2),0)/sl5.length);
               const bbu5=mean5+2*sd5,bbl5=mean5-2*sd5; const p5=closes[closes.length-1];
               const bb_position5=p5>=bbu5?'SUPERIOR':p5<=bbl5?'INFERIOR':p5>mean5?'MEIO-SUPERIOR':'MEIO-INFERIOR';
               const ema21_5=Math.round(ema5(closes,21)*10000)/10000; const ema50_5=Math.round(ema5(closes,50)*10000)/10000;
               const ema_position5=p5>ema21_5&&p5>ema50_5?'BULLISH':p5<ema21_5&&p5<ema50_5?'BEARISH':'NEUTRO';
-              const vol20_5=vols.slice(-20).reduce((a,b)=>a+b,0)/20; const volume_ratio5=Math.round((vol20_5>0?vols[vols.length-1]/vol20_5:1)*10)/10;
+              const _cv5=vols.slice(0,-1); const vol20_5=_cv5.length>=21?_cv5.slice(-21,-1).reduce((a,b)=>a+b,0)/20:0; const volume_ratio5=Math.round((vol20_5>0?_cv5[_cv5.length-1]/vol20_5:1)*10)/10;
               symbolData.indicators_5m = { rsi: rsi5, macd_cross: macd_cross5, macd_above_zero: mv5>0, adx: adx5, adx_label: adx5>25?'FORTE':adx5>=20?'MODERADO':'FRACO', plus_di: plus_di5, minus_di: minus_di5, bb_position: bb_position5, ema21: ema21_5, ema50: ema50_5, ema_position: ema_position5, volume_ratio: volume_ratio5 };
             }
           }
@@ -829,6 +862,7 @@ export async function GET(request: NextRequest) {
       // Fetch 1H + 15M para aba Day Trade
       try {
         type Candle = { time: number; open: number; high: number; low: number; close: number; volumeto: number };
+        const { calculateADX: _wilderADX } = await import('@/lib/indicators');
         const calcDT = (candles: Candle[]) => {
           if (candles.length < 30) return {};
           const closes = candles.map(c => c.close);
@@ -847,16 +881,11 @@ export async function GET(request: NextRequest) {
           const m = closes.map((_, i, a) => ema(a.slice(0, i+1), 12) - ema(a.slice(0, i+1), 26));
           const macdVal = m[m.length-1]; const sigVal = ema(m.slice(-50), 9);
           const macd_cross = macdVal > sigVal ? 'ALTA (BULLISH)' : 'BAIXA (BEARISH)';
-          // ADX simplified
-          let pdm=0, mdm=0, tr14=0;
-          for (let i = Math.max(1, highs.length-14); i < highs.length; i++) {
-            const up=highs[i]-highs[i-1], dn=lows[i-1]-lows[i];
-            pdm += up>dn&&up>0?up:0; mdm += dn>up&&dn>0?dn:0;
-            tr14 += Math.max(highs[i]-lows[i], Math.abs(highs[i]-closes[i-1]), Math.abs(lows[i]-closes[i-1]));
-          }
-          const plus_di = tr14>0 ? Math.round(pdm/tr14*1000)/10 : 0;
-          const minus_di = tr14>0 ? Math.round(mdm/tr14*1000)/10 : 0;
-          const adx = Math.round(Math.abs(plus_di-minus_di)/Math.max(plus_di+minus_di,0.01)*1000)/10;
+          // ADX de Wilder (mesma fórmula do bot e da aba ao vivo)
+          const _a = _wilderADX(highs, lows, closes, 14);
+          const plus_di = Math.round(_a.plusDI * 10) / 10;
+          const minus_di = Math.round(_a.minusDI * 10) / 10;
+          const adx = Math.round(_a.adx * 10) / 10;
           // BB
           const sl = closes.slice(-20); const mean = sl.reduce((a,b)=>a+b,0)/sl.length;
           const sd = Math.sqrt(sl.reduce((a,b)=>a+Math.pow(b-mean,2),0)/sl.length);
@@ -866,9 +895,10 @@ export async function GET(request: NextRequest) {
           const ema21 = Math.round(ema(closes, 21)*10000)/10000;
           const ema50 = Math.round(ema(closes, 50)*10000)/10000;
           const ema_position = price>ema21&&price>ema50 ? 'BULLISH' : price<ema21&&price<ema50 ? 'BEARISH' : 'NEUTRO';
-          // Volume
-          const vol20 = vols.slice(-20).reduce((a,b)=>a+b,0)/20;
-          const volume_ratio = Math.round((vol20>0 ? vols[vols.length-1]/vol20 : 1)*10)/10;
+          // Volume: última vela FECHADA vs média das 20 fechadas anteriores
+          const _cv = vols.slice(0, -1);
+          const vol20 = _cv.length >= 21 ? _cv.slice(-21, -1).reduce((a,b)=>a+b,0)/20 : 0;
+          const volume_ratio = Math.round((vol20>0 ? _cv[_cv.length-1]/vol20 : 1)*10)/10;
           return { rsi, macd_cross, macd_above_zero: macdVal>0, adx, adx_label: adx>25?'FORTE':adx>=20?'MODERADO':'FRACO', plus_di, minus_di, bb_position, bb_upper: Math.round(bbu*10000)/10000, bb_lower: Math.round(bbl*10000)/10000, ema21, ema50, ema_position, volume_ratio };
         };
         // Binance Futures (fapi) — mesma fonte do bot, sem rate limit no Vercel
@@ -908,9 +938,12 @@ export async function GET(request: NextRequest) {
         }
       } catch(_e) {}
 
+      if (macroRadar && symbolData) (symbolData as Record<string, unknown>).macro_radar = macroRadar;
+
       return NextResponse.json({
         analysis: symbolData,
         match: symbolData,
+        macro_radar: macroRadar,
         history,
         allSymbols: Object.keys(fullData),
         allMatches: Object.keys(fullData).map(s => s.includes('/') ? s : `${s}/USDT`)
