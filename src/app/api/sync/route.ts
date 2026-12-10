@@ -1,3 +1,4 @@
+import { fetchStockMarketData } from '@/lib/stocks-data';
 import { NextResponse, type NextRequest } from 'next/server';
 import Redis from 'ioredis';
 import fs from 'fs';
@@ -147,105 +148,37 @@ export async function GET(request: NextRequest) {
       if (fullData?.[sym]) {
         const pm = await fetchPreMarket(sym);
         const cached = { ...fullData[sym], ...(pm ?? {}) } as Record<string, unknown>;
-        // SEMPRE recalcula TODOS os TFs ao vivo via Yahoo Finance — dados reais e atualizados
-        // a cada request, igual ao crypto. Não depende mais do que o bot sincronizou (o sync do
-        // Bot-Acoes podia vir sem plus_di/minus_di no 1D; agora todo TF é recomputado aqui, com
-        // fallback silencioso pro cache do bot só se a Yahoo falhar naquele TF específico).
+        // Recalcula todos os TFs ao vivo (Yahoo Finance); o cache do bot só vale se a Yahoo falhar
         try {
-          const { calculateRSI, calculateMACD, calculateEMA, calculateATR, calculateBB, calculateADX } = await import('@/lib/indicators');
-          const _hdr = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36', 'Accept': 'application/json' };
-          const [r1w, r1d, r1h, r15m, r5m] = await Promise.all([
-            fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${sym}?interval=1wk&range=5y`,   { headers: _hdr, next: { revalidate: 86400 } }),
-            fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${sym}?interval=1d&range=1y`,    { headers: _hdr, next: { revalidate: 3600 } }),
-            fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${sym}?interval=1h&range=60d`,  { headers: _hdr, next: { revalidate: 120 } }),
-            fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${sym}?interval=15m&range=5d`, { headers: _hdr, next: { revalidate: 60 } }),
-            fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${sym}?interval=5m&range=1d`,  { headers: _hdr, next: { revalidate: 30 } }),
-          ]);
-          type _YQ = { close?:(number|null)[], high?:(number|null)[], low?:(number|null)[], volume?:(number|null)[] };
-          type _YC = { chart?:{ result?:Array<{ indicators?:{ quote?:_YQ[] } }> } };
-          const _ext = (json: unknown) => { try { const r=(json as _YC)?.chart?.result?.[0]; if(!r) return null; const q:_YQ=r.indicators?.quote?.[0]||{}; const c=(q.close||[]).filter((x):x is number=>x!=null); const h=(q.high||[]).filter((x):x is number=>x!=null); const l=(q.low||[]).filter((x):x is number=>x!=null); const v=(q.volume||[]).filter((x):x is number=>x!=null); return c.length>=20?{c,h,l,v}:null; } catch{return null;} };
-          const _calc = (c:number[],h:number[],l:number[],v:number[]) => { const rv=calculateRSI(c,14); const mv=calculateMACD(c); const bv=calculateBB(c); const av=calculateADX(h,l,c,14); const tv=calculateATR(h,l,c,14).pop()??0; const e21=calculateEMA(c,21).pop()??0; const e50=calculateEMA(c,50).pop()??0; const p=c[c.length-1]; const em=p>e21&&p>e50?'BULLISH':p<e21&&p<e50?'BEARISH':'NEUTRO'; const tot=av.plusDI+av.minusDI; const avg20=v.length>=20?v.slice(-20).reduce((a,b)=>a+b,0)/20:0; return {rsi:rv,macd_cross:mv.cross,macd_above_zero:mv.aboveZero,bb_position:bv.position,adx:av.adx,adx_label:av.adx>25?"FORTE":av.adx>=20?"MODERADO":"FRACO",atr:tv,atr_pct:p>0?Math.round((tv/p)*10000)/100:0,ema21:e21,ema50:e50,ema_position:em,plus_di:tot===0?0:Math.round(av.plusDI/tot*1000)/10,minus_di:tot===0?0:Math.round(av.minusDI/tot*1000)/10,volume_ratio:avg20>0?Math.round((v[v.length-1]/avg20)*100)/100:0}; };
-          // Semanal
-          if (r1w.ok) { const d=_ext(await r1w.json()); if(d) cached.indicators_1w=_calc(d.c,d.h,d.l,d.v); }
-          // Diário — antes só completava adx_label/atr_pct/volume_ratio do que o bot mandava
-          // (DI+/DI- podiam ficar ausentes); agora recalcula tudo ao vivo, igual aos outros TFs.
-          if (r1d.ok) { const d=_ext(await r1d.json()); if(d) cached.indicators_1d=_calc(d.c,d.h,d.l,d.v); }
-          if (r1h.ok) { const d=_ext(await r1h.json()); if(d){ cached.indicators_1h=_calc(d.c,d.h,d.l,d.v); const c4:number[]=[],h4:number[]=[],l4:number[]=[],v4:number[]=[]; for(let i=3;i<d.c.length;i+=4){c4.push(d.c[i]);h4.push(Math.max(...d.h.slice(i-3,i+1)));l4.push(Math.min(...d.l.slice(i-3,i+1)));v4.push(d.v.slice(i-3,i+1).reduce((a,b)=>a+b,0));} if(c4.length>=20) cached.indicators_4h=_calc(c4,h4,l4,v4); } }
-          if (r15m.ok) { const d=_ext(await r15m.json()); if(d) cached.indicators_15m=_calc(d.c,d.h,d.l,d.v); }
-          if (r5m.ok)  { const d=_ext(await r5m.json());  if(d) cached.indicators_5m=_calc(d.c,d.h,d.l,d.v); }
-        } catch(_e) {}
+          const live = await fetchStockMarketData(sym);
+          if (live) {
+            Object.assign(cached, live.indicators, { price: live.price, supports: live.supports, resistances: live.resistances, poc: live.poc });
+            const d1 = live.indicators.indicators_1d;
+            if (d1) Object.assign(cached, { rsi: d1.rsi, trend: d1.ema200 == null || live.price > d1.ema200 ? 'Bullish' : 'Bearish' });
+          }
+        } catch (_e) { console.warn('Stocks multi-TF:', _e); }
         return NextResponse.json({ analysis: cached });
       }
       // Real-time analysis via Yahoo Finance
       try {
-        const headers = {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept': 'application/json'
-        };
-        const yahooRes = await fetch(
-          `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=1y`,
-          { headers, next: { revalidate: 60 } }
-        );
-        if (!yahooRes.ok) {
-          return NextResponse.json({ error: `Ação "${sym}" não encontrada.` }, { status: 404 });
+        const live = await fetchStockMarketData(sym);
+        const d1 = live?.indicators.indicators_1d;
+        if (!live || !d1) {
+          return NextResponse.json({ error: `Ação "${sym}" não encontrada ou sem dados suficientes.` }, { status: 404 });
         }
-        const yahooJson = await yahooRes.json();
-        const chartResult = yahooJson.chart?.result?.[0];
-        if (!chartResult) {
-          return NextResponse.json({ error: `Ação "${sym}" não encontrada.` }, { status: 404 });
-        }
-        const meta = chartResult.meta;
-        const quotes = chartResult.indicators?.quote?.[0] || {};
-        const closes  = ((quotes.close  || []) as (number | null)[]).filter((c): c is number => c != null);
-        const highs   = ((quotes.high   || []) as (number | null)[]).filter((h): h is number => h != null);
-        const lows    = ((quotes.low    || []) as (number | null)[]).filter((l): l is number => l != null);
-        const vols1d  = ((quotes.volume || []) as (number | null)[]).filter((v): v is number => v != null);
-        if (closes.length < 20) {
-          return NextResponse.json({ error: `Dados insuficientes para "${sym}".` }, { status: 404 });
-        }
-        const price = (meta.regularMarketPrice as number) || closes[closes.length - 1];
-        const { calculateRSI, calculateMACD, calculateEMA, calculateATR, calculateBB, calculateADX } = await import('@/lib/indicators');
-        const rsi     = calculateRSI(closes, 14);
-        const macd    = calculateMACD(closes);
-        const ema200  = calculateEMA(closes, 200).pop() ?? 0;
-        const ema50   = calculateEMA(closes, 50).pop()  ?? 0;
-        const ema21   = calculateEMA(closes, 21).pop()  ?? 0;
-        const atr     = calculateATR(highs, lows, closes, 14).pop() ?? 0;
-        const bb      = calculateBB(closes);
-        const adxData = calculateADX(highs, lows, closes, 14);
-        const trend   = price > ema200 ? "Bullish" : "Bearish";
-        let emaPos = "NEUTRO";
-        if (price > ema21 && ema21 > ema50 && ema50 > ema200) emaPos = "BULLISH FORTE";
-        else if (price > ema200) emaPos = "BULLISH";
-        else if (price < ema21 && ema21 < ema50 && ema50 < ema200) emaPos = "BEARISH FORTE";
-        else if (price < ema200) emaPos = "BEARISH";
-        // Pivot points for S/R
-        const prevH = highs[highs.length - 2] || price;
-        const prevL = lows[lows.length - 2]  || price;
-        const prevC = closes[closes.length - 2] || price;
-        const pp = (prevH + prevL + prevC) / 3;
-        const r1 = (2 * pp) - prevL;
-        const s1 = (2 * pp) - prevH;
-        const r2 = pp + (prevH - prevL);
-        const s2 = pp - (prevH - prevL);
+        const { price } = live;
+        const { rsi, atr } = d1;
+        const emaPos = d1.ema_position;
+        const trend = d1.ema200 == null || price > d1.ema200 ? "Bullish" : "Bearish";
         const realtimeData: Record<string, unknown> = {
           symbol: sym,
           price,
           rsi,
           trend,
-          supports:    [s1, s2].sort((a, b) => b - a),
-          resistances: [r1, r2].sort((a, b) => a - b),
-          indicators_1d: {
-            rsi, macd_cross: macd.cross, macd_above_zero: macd.aboveZero,
-            bb_position: bb.position, bb_upper: bb.upper, bb_lower: bb.lower,
-            ema_position: emaPos, ema21, ema50, ema200,
-            adx: adxData.adx, atr,
-            adx_label: adxData.adx > 25 ? "FORTE" : adxData.adx >= 20 ? "MODERADO" : "FRACO",
-            atr_pct: price > 0 ? Math.round((atr / price) * 10000) / 100 : 0,
-            plus_di: (adxData.plusDI + adxData.minusDI) === 0 ? 0 : Math.round((adxData.plusDI / (adxData.plusDI + adxData.minusDI)) * 1000) / 10,
-            minus_di: (adxData.plusDI + adxData.minusDI) === 0 ? 0 : Math.round((adxData.minusDI / (adxData.plusDI + adxData.minusDI)) * 1000) / 10,
-            volume_ratio: (() => { const avg = vols1d.length >= 20 ? vols1d.slice(-20).reduce((a, b) => a + b, 0) / 20 : 0; return avg > 0 ? Math.round((vols1d[vols1d.length - 1] / avg) * 100) / 100 : 0; })(),
-          },
+          supports: live.supports,
+          resistances: live.resistances,
+          poc: live.poc,
+          ...live.indicators,
           ai_analysis: `[Yahoo Finance] Analisando ${sym}...`,
           timestamp: Date.now() / 1000,
           last_update: new Date().toISOString()
@@ -253,66 +186,6 @@ export async function GET(request: NextRequest) {
         // Pré-market em paralelo
         const pm = await fetchPreMarket(sym);
         if (pm) Object.assign(realtimeData, pm);
-        // Multi-TF: busca 1W/1H/15M/5M do Yahoo Finance e deriva 4H agregando 1H
-        {
-          const [res1w, res1h, res15m, res5m] = await Promise.all([
-            fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${sym}?interval=1wk&range=5y`, { headers, next: { revalidate: 86400 } }),
-            fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${sym}?interval=1h&range=60d`, { headers, next: { revalidate: 120 } }),
-            fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${sym}?interval=15m&range=5d`, { headers, next: { revalidate: 60 } }),
-            fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${sym}?interval=5m&range=1d`, { headers, next: { revalidate: 30 } }),
-          ]);
-          type YQ = { close?: (number|null)[], high?: (number|null)[], low?: (number|null)[], volume?: (number|null)[] };
-          type YChart = { chart?: { result?: Array<{ indicators?: { quote?: YQ[] } }> } };
-          const extractCandles = (json: unknown) => {
-            try {
-              const r = (json as YChart)?.chart?.result?.[0];
-              if (!r) return null;
-              const q: YQ = r.indicators?.quote?.[0] || {};
-              const c = (q.close  || []).filter((x): x is number => x != null);
-              const h = (q.high   || []).filter((x): x is number => x != null);
-              const l = (q.low    || []).filter((x): x is number => x != null);
-              const v = (q.volume || []).filter((x): x is number => x != null);
-              return c.length >= 20 ? { c, h, l, v } : null;
-            } catch { return null; }
-          };
-          const calcTFStock = (c: number[], h: number[], l: number[], v: number[]) => {
-            const { calculateRSI: R, calculateMACD: M, calculateBB: B, calculateADX: A, calculateATR: T, calculateEMA: E } = { calculateRSI, calculateMACD, calculateBB, calculateADX, calculateATR, calculateEMA };
-            const rsiV = R(c, 14); const macdV = M(c); const bbV = B(c); const adxV = A(h, l, c, 14);
-            const atrV = T(h, l, c, 14).pop() ?? 0; const e21 = E(c, 21).pop() ?? 0; const e50 = E(c, 50).pop() ?? 0;
-            const p = c[c.length - 1];
-            const emaTF = p > e21 && p > e50 ? 'BULLISH' : p < e21 && p < e50 ? 'BEARISH' : 'NEUTRO';
-            const tot = adxV.plusDI + adxV.minusDI;
-            const avg20 = v.length >= 20 ? v.slice(-20).reduce((a, b) => a + b, 0) / 20 : 0;
-            return {
-              rsi: rsiV, macd_cross: macdV.cross, macd_above_zero: macdV.aboveZero,
-              bb_position: bbV.position, adx: adxV.adx,
-              adx_label: adxV.adx > 25 ? "FORTE" : adxV.adx >= 20 ? "MODERADO" : "FRACO",
-              atr: atrV, atr_pct: p > 0 ? Math.round((atrV / p) * 10000) / 100 : 0,
-              ema21: e21, ema50: e50, ema_position: emaTF,
-              plus_di:  tot === 0 ? 0 : Math.round(adxV.plusDI  / tot * 1000) / 10,
-              minus_di: tot === 0 ? 0 : Math.round(adxV.minusDI / tot * 1000) / 10,
-              volume_ratio: avg20 > 0 ? Math.round((v[v.length - 1] / avg20) * 100) / 100 : 0,
-            };
-          };
-          if (res1w.ok) { const d = extractCandles(await res1w.json()); if (d) realtimeData.indicators_1w = calcTFStock(d.c, d.h, d.l, d.v); }
-          if (res1h.ok) {
-            const d = extractCandles(await res1h.json());
-            if (d) {
-              realtimeData.indicators_1h = calcTFStock(d.c, d.h, d.l, d.v);
-              // 4H: agrega cada 4 candles 1H
-              const c4: number[] = [], h4: number[] = [], l4: number[] = [], v4: number[] = [];
-              for (let i = 3; i < d.c.length; i += 4) {
-                c4.push(d.c[i]);
-                h4.push(Math.max(...d.h.slice(i - 3, i + 1)));
-                l4.push(Math.min(...d.l.slice(i - 3, i + 1)));
-                v4.push(d.v.slice(i - 3, i + 1).reduce((a, b) => a + b, 0));
-              }
-              if (c4.length >= 20) realtimeData.indicators_4h = calcTFStock(c4, h4, l4, v4);
-            }
-          }
-          if (res15m.ok) { const d = extractCandles(await res15m.json()); if (d) realtimeData.indicators_15m = calcTFStock(d.c, d.h, d.l, d.v); }
-          if (res5m.ok)  { const d = extractCandles(await res5m.json());  if (d) realtimeData.indicators_5m  = calcTFStock(d.c, d.h, d.l, d.v); }
-        }
         // AI Analysis (skipped on auto-refresh)
         if (!noAI) { try {
           const Anthropic = (await import('@anthropic-ai/sdk')).default;
@@ -322,7 +195,7 @@ export async function GET(request: NextRequest) {
             max_tokens: 350,
             messages: [{
               role: "user",
-              content: `Analise a ação ${sym} (NYSE/NASDAQ, dados Yahoo Finance):\n- Preço: $${price.toFixed(2)}\n- RSI: ${rsi.toFixed(2)}\n- Tendência EMA: ${emaPos}\n- ADX: ${adxData.adx.toFixed(2)}\n- MACD: ${macd.cross}\n- BB: ${bb.position}\n- ATR: $${atr.toFixed(2)}\n\nFormato obrigatório:\nSYMBOL: ${sym}\nVEREDITO: [emoji] [COMPRA/VENDA/NEUTRO]\nSCORE: [X/10]\nTÉCNICO: [1 linha]\nSETUP: Entrada $X | Stop $X | Alvo $X | R/R X:1\nRISCO: [1 linha]`
+              content: `Analise a ação ${sym} (NYSE/NASDAQ, dados Yahoo Finance):\n- Preço: $${price.toFixed(2)}\n- RSI: ${rsi.toFixed(2)}\n- Tendência EMA: ${emaPos}\n- ADX: ${d1.adx.toFixed(2)}\n- MACD: ${d1.macd_cross}\n- BB: ${d1.bb_position}\n- ATR: $${atr.toFixed(2)}\n\nFormato obrigatório:\nSYMBOL: ${sym}\nVEREDITO: [emoji] [COMPRA/VENDA/NEUTRO]\nSCORE: [X/10]\nTÉCNICO: [1 linha]\nSETUP: Entrada $X | Stop $X | Alvo $X | R/R X:1\nRISCO: [1 linha]`
             }]
           });
           if (msg.content[0].type === 'text') realtimeData.ai_analysis = msg.content[0].text;

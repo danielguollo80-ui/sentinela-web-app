@@ -13,6 +13,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { DirectionCard } from "@/components/direction-card";
 
 interface IndicatorData {
   rsi?: number;
@@ -32,6 +33,8 @@ interface IndicatorData {
   plus_di?: number;
   minus_di?: number;
   volume_ratio?: number;
+  wt1?: number;
+  divergence?: string;
 }
 
 interface StockAnalysis {
@@ -53,6 +56,7 @@ interface StockAnalysis {
   preMarketPrice?: number;
   preMarketChange?: number;
   preMarketChangePercent?: number;
+  poc?: number;
 }
 
 const QUICK_TECH = ['NVDA', 'TSLA', 'AMD', 'AAPL', 'AMZN', 'GOOGL'];
@@ -186,6 +190,9 @@ function SearchResult({ stock }: { stock: StockAnalysis }) {
   const d1h  = stock.indicators_1h;
   const d15m = stock.indicators_15m;
   const d5m  = stock.indicators_5m;
+  const [activeTab, setActiveTab] = useState("1d");
+  const activeData = activeTab === "1w" ? d1w : activeTab === "1d" ? d1 : activeTab === "4h" ? d4h : d1h;
+  const activeTfLabel = activeTab === "scalp" ? "1H" : activeTab.toUpperCase();
 
   const auditColor = isBuy
     ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-400"
@@ -218,52 +225,21 @@ function SearchResult({ stock }: { stock: StockAnalysis }) {
             </div>
           </div>
 
-          {/* SECTION 2: TRADE SETUP */}
-          <div className="lg:col-span-5 p-4 grid grid-cols-2 gap-y-2 gap-x-6 items-center border-r border-white/10 bg-slate-950/20">
-            {parsed.setup ? (
-              <>
-                <div className="col-span-2 flex items-center gap-2 mb-0.5">
-                  <div className={`w-1.5 h-1.5 rounded-full ${isBuy ? 'bg-emerald-400 animate-ping' : 'bg-rose-400'}`} />
-                  <span className={`text-[9px] font-black uppercase tracking-[0.2em] ${isBuy ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {isBuy ? 'COMPRA' : 'VENDA'} • {parsed.score}
-                  </span>
-                </div>
-                <div>
-                  <div className="text-[12px] font-black text-white uppercase tracking-widest mb-1">Entrada</div>
-                  <div className="text-xl md:text-2xl font-mono font-black text-white">{parsed.setup.entrada}</div>
-                </div>
-                <div>
-                  <div className="text-[12px] font-black text-white uppercase tracking-widest mb-1">Target</div>
-                  <div className="text-xl md:text-2xl font-mono font-black text-emerald-400">{parsed.setup.target}</div>
-                </div>
-                <div>
-                  <div className="text-[12px] font-black text-white uppercase tracking-widest mb-1">Stop</div>
-                  <div className="text-xl md:text-2xl font-mono font-black text-rose-400">{parsed.setup.stop}</div>
-                </div>
-                <div>
-                  <div className="text-[12px] font-black text-white uppercase tracking-widest mb-1">R/R</div>
-                  <div className="text-xl md:text-2xl font-black text-blue-400">{parsed.setup.rr}</div>
-                </div>
-              </>
-            ) : (
-              <div className="col-span-2 text-center text-slate-500 text-[10px] font-bold uppercase tracking-widest italic py-4">
-                {parsed.tecnico || "Aguardando setup de elite..."}
-              </div>
-            )}
-          </div>
+          {/* SECTION 2: DIREÇÃO DO MERCADO */}
+          <DirectionCard price={stock.price} d1w={d1w ?? {}} d1={d1 ?? {}} d4={d4h ?? {}} d1h={d1h ?? {}} />
 
-          {/* SECTION 3: RSI 1D + ADX 1D */}
+          {/* SECTION 3: RSI + WT da aba escolhida */}
           <div className="lg:col-span-3 p-4 flex flex-col justify-center gap-3 bg-slate-950/40">
             <div className="flex items-center justify-between lg:flex-col lg:items-start lg:gap-1">
-              <span className="text-[12px] font-black text-white uppercase tracking-widest">RSI <span className="text-slate-500 font-medium normal-case">1D</span></span>
-              <span className={`text-3xl md:text-4xl font-black font-mono tracking-tighter ${rsiColor(stock.rsi)}`}>
-                {stock.rsi.toFixed(1)}
+              <span className="text-[12px] font-black text-white uppercase tracking-widest">RSI <span className="text-slate-500 font-medium normal-case">{activeTfLabel}</span></span>
+              <span className={`text-3xl md:text-4xl font-black font-mono tracking-tighter ${rsiColor(activeData?.rsi)}`}>
+                {fmtNum(activeData?.rsi)}
               </span>
             </div>
             <div className="flex items-center justify-between lg:flex-col lg:items-start lg:gap-1">
-              <span className="text-[12px] font-black text-white uppercase tracking-widest">ADX <span className="text-slate-500 font-medium normal-case">1D</span></span>
-              <span className={`text-3xl md:text-4xl font-black font-mono tracking-tighter ${adxColor(d1?.adx_label, d1?.adx)}`}>
-                {fmtNum(d1?.adx)}
+              <span className="text-[12px] font-black text-white uppercase tracking-widest">WT <span className="text-slate-500 font-medium normal-case">{activeTfLabel}</span></span>
+              <span className={`text-3xl md:text-4xl font-black font-mono tracking-tighter ${(activeData?.wt1 ?? 0) > 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                {fmtNum(activeData?.wt1)}
               </span>
             </div>
           </div>
@@ -271,8 +247,26 @@ function SearchResult({ stock }: { stock: StockAnalysis }) {
         </div>
       </div>
 
+      {/* Setup da IA — só aparece quando existe */}
+      {parsed.setup?.entrada && (
+        <div className="glass-dark rounded-2xl border border-white/10 p-4 bg-slate-900/20 grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div className="col-span-2 md:col-span-4 flex items-center gap-2">
+            <div className={`w-1.5 h-1.5 rounded-full ${isBuy ? "bg-emerald-400" : "bg-rose-400"}`} />
+            <span className={`text-[9px] font-black uppercase tracking-[0.2em] ${isBuy ? "text-emerald-400" : "text-rose-400"}`}>
+              Setup da IA: {parsed.verdict} • {parsed.score}
+            </span>
+          </div>
+          {([["Entrada", parsed.setup.entrada, "text-white"], ["Target", parsed.setup.target, "text-emerald-400"], ["Stop", parsed.setup.stop, "text-rose-400"], ["R/R", parsed.setup.rr, "text-blue-400"]] as const).map(([label, value, cls]) => (
+            <div key={label}>
+              <div className="text-[12px] font-black text-white uppercase tracking-widest mb-1">{label}</div>
+              <div className={`text-xl md:text-2xl font-mono font-black ${cls}`}>{value ?? "—"}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* TABS — 4 TFs: semanal + 1D + 4H + scalp */}
-      <Tabs defaultValue="1w" className="w-full">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="grid w-full grid-cols-4 bg-slate-900/80 p-1.5 h-14 rounded-2xl border border-slate-800/50 backdrop-blur-md shadow-2xl">
           <TabsTrigger value="1w" className="rounded-xl font-black text-[10px] tracking-wider transition-all duration-200 text-white bg-slate-800/80 data-[state=active]:bg-violet-500 data-[state=active]:text-white data-[state=active]:shadow-lg">
             LONGO PRAZO SEMANAL
@@ -317,6 +311,7 @@ function SearchResult({ stock }: { stock: StockAnalysis }) {
             <StatCell label="DI+" value={fmtNum(d1?.plus_di)} valueClass="text-emerald-400" />
             <StatCell label="DI-" value={fmtNum(d1?.minus_di)} valueClass="text-rose-400" />
             <StatCell label="MACD" value={d1?.macd_cross ?? "—"} valueClass={macdColor(d1?.macd_cross)} />
+            <StatCell label="POC (volume 6M)" value={stock.poc ? `$${fmtPrice(stock.poc)}` : "—"} valueClass="text-blue-400" />
             <StatCell label="ATR 1D" value={d1?.atr_pct != null ? `${fmtNum(d1.atr_pct)}%` : "—"} valueClass={(d1?.atr_pct ?? 0) >= 3 ? "text-emerald-400" : "text-white"} />
             <StatCell label="Volume 1D" value={d1?.volume_ratio != null ? `${fmtNum(d1.volume_ratio, 2)}x` : "—"} valueClass={volColor(d1?.volume_ratio)} />
           </div>
@@ -335,6 +330,10 @@ function SearchResult({ stock }: { stock: StockAnalysis }) {
               <StatCell label="ATR 4H" value={d4h.atr_pct != null ? `${fmtNum(d4h.atr_pct)}%` : "—"} valueClass={(d4h.atr_pct ?? 0) >= 1.5 ? "text-emerald-400" : "text-white"} />
               <StatCell label="Volume 4H" value={d4h.volume_ratio != null ? `${fmtNum(d4h.volume_ratio, 2)}x` : "—"} valueClass={volColor(d4h.volume_ratio)} />
               <StatCell label="Score" value={parsed.score} valueClass="text-blue-400" />
+              <StatCell label="POC (volume 6M)" value={stock.poc ? `$${fmtPrice(stock.poc)}` : "—"} valueClass="text-blue-400" />
+              {d4h.divergence && d4h.divergence !== "NEUTRO" && (
+                <StatCell label="Divergência" value={d4h.divergence} valueClass={d4h.divergence.includes("BULLISH") ? "text-emerald-400" : "text-rose-400"} />
+              )}
             </div>
           ) : (
             <div className="p-8 text-center text-slate-500 text-xs font-bold uppercase tracking-widest">Carregando dados 4H...</div>
@@ -359,6 +358,7 @@ function SearchResult({ stock }: { stock: StockAnalysis }) {
                 <StatCell label="DI- 1H" value={fmtNum(d1h.minus_di)} valueClass="text-rose-400" />
                 <StatCell label="Tendência EMA" value={d1h.ema_position ?? "—"} valueClass={emaColor(d1h.ema_position)} />
                 <StatCell label="ATR 1H" value={d1h.atr_pct != null ? `${fmtNum(d1h.atr_pct)}%` : "—"} />
+                <StatCell label="WT 1H" value={fmtNum(d1h.wt1)} valueClass={(d1h.wt1 ?? 0) > 0 ? "text-emerald-400" : "text-rose-400"} />
               </div>
             ) : (
               <div className="p-4 text-center text-slate-600 text-xs italic">Carregando...</div>

@@ -1,5 +1,6 @@
 "use client";
 
+import { DirectionCard } from "@/components/direction-card";
 import React, { useState, useCallback, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -624,54 +625,6 @@ export function CryptoAnalyzer() {
   const quantSetup = computeQuantSetup(displayPrice, activeIndicatorData, activeTfLabel);
   const effectiveSetup = botSetup || quantSetup;
 
-  // ── DIREÇÃO DO MERCADO ──────────────────────────────────────────────────
-  // Resumo transparente dos indicadores (não é previsão). Por TF:
-  //   LONG  = preço acima da EMA200 + ADX >= 20 + DI+ ao menos 5 pts acima do DI-
-  //   SHORT = preço abaixo da EMA200 + ADX >= 20 + DI- ao menos 5 pts acima do DI+
-  //   LATERAL = qualquer outro caso
-  type Dir = "LONG" | "SHORT" | "LATERAL";
-  const tfDir = (d: IndicatorData): Dir => {
-    const adx = d.adx ?? 0, pdi = d.plus_di ?? 0, mdi = d.minus_di ?? 0;
-    const pos = (d.ema_position ?? "").toUpperCase();
-    const above = d.ema200 && displayPrice > 0 ? displayPrice > d.ema200 : pos.includes("BULL");
-    const below = d.ema200 && displayPrice > 0 ? displayPrice < d.ema200 : pos.includes("BEAR");
-    if (adx >= 20 && pdi - mdi >= 5 && above) return "LONG";
-    if (adx >= 20 && mdi - pdi >= 5 && below) return "SHORT";
-    return "LATERAL";
-  };
-  const combine = (a: Dir, b: Dir): { dir: Dir | "MISTA"; fraco: boolean } => {
-    if (a === b) return { dir: a, fraco: false };
-    if (a === "LATERAL") return { dir: b, fraco: true };
-    if (b === "LATERAL") return { dir: a, fraco: true };
-    return { dir: "MISTA", fraco: false };
-  };
-  const dirChips: { tf: string; d: IndicatorData }[] = [
-    { tf: "1W", d: d1w }, { tf: "1D", d: d1 }, { tf: "4H", d: d4 }, { tf: "1H", d: d1h },
-  ];
-  const dirTendencia = combine(tfDir(d1), tfDir(d1w));   // diário manda, semanal confirma
-  const dirAgora = combine(tfDir(d4), tfDir(d1h));
-  const dirLabel = (x: { dir: Dir | "MISTA"; fraco: boolean }) =>
-    x.dir === "LONG" ? `ALTA${x.fraco ? " (fraca)" : ""}` :
-    x.dir === "SHORT" ? `BAIXA${x.fraco ? " (fraca)" : ""}` :
-    x.dir === "MISTA" ? "MISTA" : "LATERAL";
-  const dirEmoji = (x: Dir | "MISTA") => x === "LONG" ? "🟢" : x === "SHORT" ? "🔴" : x === "MISTA" ? "🟡" : "⚪";
-  const dirColor = (x: Dir | "MISTA") => x === "LONG" ? "text-emerald-400" : x === "SHORT" ? "text-rose-400" : x === "MISTA" ? "text-amber-400" : "text-slate-300";
-  const T = dirTendencia.dir, A = dirAgora.dir;
-  const dirLeitura =
-    T === "SHORT" && A === "SHORT" ? "Baixa alinhada nos tempos maiores e no curto prazo — favorece SHORT." :
-    T === "SHORT" && A === "LATERAL" ? "Tendência de baixa em pausa — SHORT só em repique até resistência; LONG é contra a tendência." :
-    T === "SHORT" && A === "LONG" ? "Repique contra a tendência de baixa — cuidado com LONG; SHORT só quando o repique perder força." :
-    T === "LONG" && A === "LONG" ? "Alta alinhada nos tempos maiores e no curto prazo — favorece LONG." :
-    T === "LONG" && A === "LATERAL" ? "Tendência de alta em pausa — LONG só em recuo até suporte; SHORT é contra a tendência." :
-    T === "LONG" && A === "SHORT" ? "Correção contra a tendência de alta — cuidado com SHORT; LONG só quando a correção perder força." :
-    A === "MISTA" || T === "MISTA" ? "Tempos gráficos em conflito — sem direção clara; reduzir mão e exigir confirmação." :
-    "Sem tendência definida — mercado lateral; operar só extremos com confirmação.";
-  const rsi1d = d1.rsi ?? 50;
-  const dirAlerta =
-    rsi1d < 30 ? `⚠️ Diário sobrevendido (RSI ${rsi1d.toFixed(1)}): risco de repique forte — evite SHORT no fundo.` :
-    rsi1d > 70 ? `⚠️ Diário sobrecomprado (RSI ${rsi1d.toFixed(1)}): risco de correção forte — evite LONG no topo.` :
-    null;
-
   return (
     <div className="container mx-auto px-4 py-8 max-w-4xl">
       <form onSubmit={(e) => { e.preventDefault(); analyze(query); }} className="flex gap-3 mb-2">
@@ -770,47 +723,7 @@ export function CryptoAnalyzer() {
               </div>
 
               {/* SECTION 2: DIREÇÃO DO MERCADO — resumo dos indicadores multi-TF (não é previsão) */}
-              <div className="lg:col-span-5 p-4 flex flex-col justify-center border-r border-white/10 bg-slate-950/30">
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="text-base">🧭</span>
-                  <span className="text-[11px] font-black uppercase tracking-[0.15em] text-cyan-400">
-                    DIREÇÃO DO MERCADO
-                  </span>
-                </div>
-
-                <div className="flex flex-col gap-1 mb-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 w-20">Tendência</span>
-                    <span className={`text-sm md:text-base font-black tracking-tight ${dirColor(dirTendencia.dir)}`}>
-                      {dirEmoji(dirTendencia.dir)} {dirLabel(dirTendencia)}
-                    </span>
-                    <span className="text-[9px] text-slate-500 font-mono">1D + 1W</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 w-20">Agora</span>
-                    <span className={`text-sm md:text-base font-black tracking-tight ${dirColor(dirAgora.dir)}`}>
-                      {dirEmoji(dirAgora.dir)} {dirLabel(dirAgora)}
-                    </span>
-                    <span className="text-[9px] text-slate-500 font-mono">4H + 1H</span>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5 mb-2">
-                  {dirChips.map(({ tf, d }) => {
-                    const x = tfDir(d);
-                    return (
-                      <span key={tf} className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded border border-white/10 bg-slate-900/60 ${dirColor(x)}`}>
-                        {tf} {dirEmoji(x)} {x} · ADX {d.adx != null ? d.adx.toFixed(0) : "—"}
-                      </span>
-                    );
-                  })}
-                </div>
-
-                <p className="text-[10px] text-slate-300/90 font-medium leading-relaxed">{dirLeitura}</p>
-                {dirAlerta && (
-                  <p className="mt-1 text-[10px] text-amber-400 font-bold leading-relaxed">{dirAlerta}</p>
-                )}
-              </div>
+              <DirectionCard price={displayPrice} d1w={d1w} d1={d1} d4={d4} d1h={d1h} />
 
               {/* SECTION 3: QUICK INDICATORS (RSI & WT) */}
               <div className="lg:col-span-3 p-4 flex flex-col justify-center gap-3 bg-slate-950/40">
