@@ -13,7 +13,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { DirectionCard } from "@/components/direction-card";
+import { DirectionCard, getDirection } from "@/components/direction-card";
 
 interface IndicatorData {
   rsi?: number;
@@ -85,8 +85,13 @@ function stripHtml(text: string) {
   return text.replace(/<[^>]*>?/gm, '');
 }
 
+function hasAnalysis(text?: string) {
+  return !!text && !text.startsWith("N/A");
+}
+
 function parseAnalysis(text: string) {
-  const cleanText = stripHtml(text);
+  // "N/A (...)" é o aviso do bot quando não chamou a IA: não é análise (a data nele virava "score")
+  const cleanText = hasAnalysis(text) ? stripHtml(text) : "";
   const data: Record<string, string> = {};
   
   // Regex mais robusto para pegar chaves mesmo se estiverem na mesma linha ou com tags
@@ -120,7 +125,7 @@ function parseAnalysis(text: string) {
 
   return {
     verdict: data["VEREDITO"] || "NEUTRO",
-    score: data["SCORE"] || "0/10",
+    score: data["SCORE"] || "—",
     tecnico: data["TÉCNICO"] || data["INDICADORES"] || "",
     risco: data["RISCO"] || "",
     setup: Object.keys(setup).length > 0 ? setup : null
@@ -219,10 +224,12 @@ function SearchResult({ stock }: { stock: StockAnalysis }) {
                 Pré-Market: ${fmtPrice(stock.preMarketPrice)} {(stock.preMarketChange ?? 0) >= 0 ? '▲' : '▼'} {Math.abs(stock.preMarketChangePercent ?? 0).toFixed(2)}%
               </div>
             )}
+            {hasAnalysis(stock.ai_analysis) && (
             <div className={`mt-2 inline-flex items-center gap-2 px-3 py-1 rounded-full border text-[10px] font-black uppercase tracking-widest w-fit ${auditColor}`}>
               <div className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />
               IA AUDIT: {parsed.verdict}
             </div>
+            )}
           </div>
 
           {/* SECTION 2: DIREÇÃO DO MERCADO */}
@@ -448,6 +455,7 @@ function SearchResult({ stock }: { stock: StockAnalysis }) {
       </div>
 
       {/* AI Analysis — fora das abas, sempre visível */}
+      {hasAnalysis(stock.ai_analysis) && (
       <div className="glass-dark rounded-2xl border border-blue-500/20 p-4 shadow-lg relative overflow-hidden">
         <h3 className="text-[9px] font-black uppercase tracking-[0.2em] text-slate-400 mb-4 flex items-center gap-3">
           <div className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
@@ -461,6 +469,7 @@ function SearchResult({ stock }: { stock: StockAnalysis }) {
           ))}
         </div>
       </div>
+      )}
 
       <a
         href={`https://finance.yahoo.com/quote/${stock.symbol}`}
@@ -637,9 +646,16 @@ export function StocksGrid() {
             const parsed = parseAnalysis(stock.ai_analysis);
             const verdict = parsed.verdict;
             
-            const isBuy = verdict.includes("COMPRA");
-            const isSell = verdict.includes("VENDA");
-            
+            const dir = getDirection({
+              price: stock.price,
+              d1w: stock.indicators_1w ?? {}, d1: stock.indicators_1d ?? {},
+              d4: stock.indicators_4h ?? {}, d1h: stock.indicators_1h ?? {},
+            });
+            const withAI = hasAnalysis(stock.ai_analysis);
+            const badge = withAI ? verdict : dir.label(dir.tendencia);
+            const isBuy = withAI ? verdict.includes("COMPRA") : dir.tendencia.dir === "LONG";
+            const isSell = withAI ? verdict.includes("VENDA") : dir.tendencia.dir === "SHORT";
+
             const verdictColor = isBuy ? "text-emerald-400 bg-emerald-400/10 border-emerald-400/20 shadow-[0_0_15px_rgba(52,211,153,0.1)]"
                                : isSell  ? "text-rose-400 bg-rose-400/10 border-rose-400/20 shadow-[0_0_15px_rgba(244,63,94,0.1)]"
                                : "text-amber-400 bg-amber-400/10 border-amber-400/20 shadow-[0_0_15px_rgba(251,191,36,0.1)]";
@@ -674,14 +690,27 @@ export function StocksGrid() {
                       <div className="text-2xl font-black text-white font-mono tracking-tighter">
                         ${stock.price.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                       </div>
-                      <Badge className={`${verdictColor} font-black text-[10px] px-3 py-1 mt-2 border border-white/5`}>{verdict}</Badge>
+                      <Badge className={`${verdictColor} font-black text-[10px] px-3 py-1 mt-2 border border-white/5`}>{badge}</Badge>
                     </div>
                   </CardTitle>
                 </CardHeader>
 
                 <CardContent className="pt-2 space-y-5">
-                  <div className="p-5 rounded-2xl bg-slate-950/60 border border-white/5 text-[14px] font-medium leading-relaxed text-slate-200 min-h-[120px] shadow-inner">
-                    {stripHtml(stock.ai_analysis).length > 180 ? stripHtml(stock.ai_analysis).slice(0, 180) + "..." : stripHtml(stock.ai_analysis)}
+                  <div className="p-5 rounded-2xl bg-slate-950/60 border border-white/5 min-h-[120px] shadow-inner space-y-2">
+                    {([["Tendência", dir.tendencia, "1D + 1W"], ["Agora", dir.agora, "4H + 1H"]] as const).map(([name, x, tfs]) => (
+                      <div key={name} className="flex items-center gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 w-20">{name}</span>
+                        <span className={`text-sm font-black ${dir.color(x.dir)}`}>{dir.emoji(x.dir)} {dir.label(x)}</span>
+                        <span className="text-[9px] text-slate-500 font-mono">{tfs}</span>
+                      </div>
+                    ))}
+                    <p className="text-[11px] text-slate-300/90 leading-relaxed">{dir.leitura}</p>
+                    {dir.alerta && <p className="text-[11px] text-amber-400 font-bold leading-relaxed">{dir.alerta}</p>}
+                    {withAI && (
+                      <p className="text-[12px] text-slate-200 leading-relaxed pt-2 border-t border-white/5">
+                        {stripHtml(stock.ai_analysis).slice(0, 180)}...
+                      </p>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-4">
@@ -700,9 +729,9 @@ export function StocksGrid() {
                       </div>
                     </div>
                     <div className="p-4 bg-slate-900/50 rounded-2xl border border-white/5 hover:bg-slate-800/50 transition-colors">
-                      <span className="text-white/40 text-[10px] font-black uppercase tracking-widest block mb-2">Score</span>
-                      <span className="text-2xl font-black text-slate-100 font-mono">
-                        {parsed.score}
+                      <span className="text-white/40 text-[10px] font-black uppercase tracking-widest block mb-2">ADX 1D</span>
+                      <span className={`text-2xl font-black font-mono ${adxColor(stock.indicators_1d?.adx_label, stock.indicators_1d?.adx)}`}>
+                        {fmtNum(stock.indicators_1d?.adx)}
                       </span>
                     </div>
                   </div>

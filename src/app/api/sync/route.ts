@@ -209,6 +209,21 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    // Lista de ações: o bot grava só preço/RSI uma vez por varredura — completa ao vivo (Yahoo)
+    if (botType === 'stocks' && fullData) {
+      const entries = await Promise.all(Object.entries(fullData).map(async ([sym, value]) => {
+        const cached = value as Record<string, unknown>;
+        const live = await fetchStockMarketData(sym).catch(() => null);
+        const d1 = live?.indicators.indicators_1d;
+        if (!live || !d1) return [sym, cached] as const;
+        return [sym, {
+          ...cached, ...live.indicators, price: live.price, rsi: d1.rsi,
+          trend: d1.ema200 == null || live.price > d1.ema200 ? 'Bullish' : 'Bearish',
+        }] as const;
+      }));
+      return NextResponse.json(Object.fromEntries(entries));
+    }
+
     if (!fullData) {
       return NextResponse.json({ error: 'No data available.' }, { status: 404 });
     }

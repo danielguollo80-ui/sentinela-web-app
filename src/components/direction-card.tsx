@@ -8,7 +8,7 @@ export type DirectionData = {
   rsi?: number; adx?: number; plus_di?: number; minus_di?: number; ema200?: number; ema_position?: string;
 };
 
-export function DirectionCard({ price, d1w, d1, d4, d1h }: {
+export function getDirection({ price, d1w, d1, d4, d1h }: {
   price: number; d1w: DirectionData; d1: DirectionData; d4: DirectionData; d1h: DirectionData;
 }) {
   const tfDir = (d: DirectionData): Dir => {
@@ -28,7 +28,7 @@ export function DirectionCard({ price, d1w, d1, d4, d1h }: {
   };
   const chips = [
     { tf: "1W", d: d1w }, { tf: "1D", d: d1 }, { tf: "4H", d: d4 }, { tf: "1H", d: d1h },
-  ];
+  ].map(chip => ({ ...chip, x: tfDir(chip.d) }));
   const tendencia = combine(tfDir(d1), tfDir(d1w));   // diário manda, semanal confirma
   const agora = combine(tfDir(d4), tfDir(d1h));
   const label = (x: { dir: Dir | "MISTA"; fraco: boolean }) =>
@@ -52,6 +52,14 @@ export function DirectionCard({ price, d1w, d1, d4, d1h }: {
     rsi1d < 30 ? `⚠️ Diário sobrevendido (RSI ${rsi1d.toFixed(1)}): risco de repique forte — evite SHORT no fundo.` :
     rsi1d > 70 ? `⚠️ Diário sobrecomprado (RSI ${rsi1d.toFixed(1)}): risco de correção forte — evite LONG no topo.` :
     null;
+
+  return { chips, tendencia, agora, leitura, alerta, label, emoji, color };
+}
+
+export function DirectionCard({ price, d1w, d1, d4, d1h }: {
+  price: number; d1w: DirectionData; d1: DirectionData; d4: DirectionData; d1h: DirectionData;
+}) {
+  const { chips, tendencia, agora, leitura, alerta, label, emoji, color } = getDirection({ price, d1w, d1, d4, d1h });
 
   return (
     <div className="lg:col-span-5 p-4 flex flex-col justify-center border-r border-white/10 bg-slate-950/30">
@@ -80,8 +88,7 @@ export function DirectionCard({ price, d1w, d1, d4, d1h }: {
       </div>
 
       <div className="flex flex-wrap gap-1.5 mb-2">
-        {chips.map(({ tf, d }) => {
-          const x = tfDir(d);
+        {chips.map(({ tf, d, x }) => {
           return (
             <span key={tf} className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded border border-white/10 bg-slate-900/60 ${color(x)}`}>
               {tf} {emoji(x)} {x} · ADX {d.adx != null ? d.adx.toFixed(0) : "—"}
